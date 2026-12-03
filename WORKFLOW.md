@@ -32,16 +32,17 @@ Running
 13. [Which script to run, in what order](#13-which-script-to-run-in-what-order)
 14. [Tides](#14-tides)
 15. [Cold starts, hot starts and spin-up](#15-cold-starts-hot-starts-and-spin-up)
-16. [Where your log files are](#16-where-your-log-files-are)
-17. [Sharing the system with colleagues](#17-sharing-the-system-with-colleagues)
-18. [How to know it worked](#18-how-to-know-it-worked)
-19. [What each step actually does](#19-what-each-step-actually-does)
+16. [Time limits, memory and cores](#16-time-limits-memory-and-cores)
+17. [Where your log files are](#17-where-your-log-files-are)
+18. [Sharing the system with colleagues](#18-sharing-the-system-with-colleagues)
+19. [How to know it worked](#19-how-to-know-it-worked)
+20. [What each step actually does](#20-what-each-step-actually-does)
 
 Help
 
-20. [When something goes wrong](#20-when-something-goes-wrong)
-21. [Reference tables](#21-reference-tables)
-22. [Credit where it is due](#22-credit-where-it-is-due)
+21. [When something goes wrong](#21-when-something-goes-wrong)
+22. [Reference tables](#22-reference-tables)
+23. [Credit where it is due](#23-credit-where-it-is-due)
 ---
 
 ## 1. What this does
@@ -396,9 +397,9 @@ here to shorten the commands; the scripts themselves get the path from
 `site.conf` in step 5, not from this variable.
 
 **On a shared system, check you can write to every folder now** — not after a
-job fails. Section 17 covers sharing a data tree with colleagues in full. If colleagues created some of these folders, they may be readable by
+job fails. Section 18 covers sharing a data tree with colleagues in full. If colleagues created some of these folders, they may be readable by
 you but not writable, and a job that cannot write its output is killed with no
-log at all. Section 16.4 has a one-line loop that checks all of them.
+log at all. Section 17.4 has a one-line loop that checks all of them.
 
 ---
 
@@ -582,7 +583,7 @@ tail -f $DATA_ROOT/out/forecast/logs/prep.<jobid>.log    # preparation
 tail -f run/out.slurm.*                                  # the model
 ```
 
-Section 16 explains where each of those files comes from, and what to do when
+Section 17 explains where each of those files comes from, and what to do when
 one of them does not exist.
 
 If `squeue` shows `PENDING` with a reason like `ReqNodeNotAvail, Reserved for
@@ -951,13 +952,170 @@ grep -n 'DSTART\|ININAME' run/roms_gulfofguinea_<date>.in
 
 ---
 
-## 16. Where your log files are
+## 16. Time limits, memory and cores
+
+Every job you submit tells Slurm three things in advance: how long it may run,
+how much memory it may use, and how many cores it wants. Get them wrong in one
+direction and the job is killed part-way through; wrong in the other and it
+waits longer in the queue than it needed to.
+
+### 16.1 Where they are set
+
+At the top of each job script, in lines beginning `#SBATCH`:
+
+| Job | File | What it does |
+|-----|------|--------------|
+| preparation (downloads and interpolation) | `bash_scripts/job_forecast_prep.sh` | the eight steps |
+| the model | `run/job_gog.sh` | ROMS itself |
+| downscaling only | `bash_scripts/job_downscale.sh` | `ini`, `bry`, `clm` |
+
+These cannot be moved into `site.conf`. Slurm reads the `#SBATCH` lines before
+your script starts running, so a value computed inside the script would arrive
+too late. You either edit the job file or override it on the command line
+(section 16.7).
+
+### 16.2 Writing a time limit
+
+`--time` accepts `HH:MM:SS` or `D-HH:MM:SS`:
+
+| You write | You get |
+|-----------|---------|
+| `--time=00:30:00` | 30 minutes |
+| `--time=12:00:00` | 12 hours |
+| `--time=1-00:00:00` | 1 day |
+| `--time=2-00:00:00` | 2 days |
+| `--time=14-00:00:00` | 14 days — the most `p_omg_1` allows |
+
+When a job reaches its limit Slurm kills it immediately. There is no warning,
+no error message in your log, and no chance for the script to tidy up: the log
+simply stops mid-sentence and `sacct` shows `TIMEOUT`. Files already written
+stay where they are, which is why a re-run can usually continue (section 16.5).
+
+Ask what the queue allows before guessing:
+
+```bash
+scontrol show partition p_omg_1 | grep -o 'MaxTime=[^ ]*'
+sinfo -p p_omg_1 -o '%P %l %D %c %m'     # queue, time limit, nodes, cores, MB
+```
+
+### 16.3 Writing a memory request
+
+`--mem` is the memory for the **whole node**, not per core. A plain number
+means megabytes; a suffix means what it says:
+
+| You write | You get |
+|-----------|---------|
+| `--mem=8G` | 8 GB |
+| `--mem=64000` | 64,000 MB, about 62 GB |
+| `--mem=180000` | 180,000 MB, about 176 GB — what both jobs ask for now |
+| `--mem=0` | all the memory the node has |
+
+`--mem-per-cpu=4G` is the alternative: Slurm multiplies it by the number of
+cores you asked for. Use one or the other, not both.
+
+Nodes in `p_omg_1` have 64 cores and about 256 GB, so a request above that can
+never be scheduled — the job sits in the queue forever rather than failing,
+which is a confusing way to wait. If a job exceeds what it asked for, Slurm
+kills it and the log says `oom-kill` or `Out Of Memory`.
+
+### 16.4 What your jobs actually used
+
+Guessing is unnecessary — Slurm records it. After a job finishes:
+
+```bash
+sacct -j <jobid> --format=JobID%14,JobName%14,State%10,Elapsed,TotalCPU,ReqMem%9,MaxRSS%9,NCPUS
+```
+
+`MaxRSS` is the peak memory of the largest single process, and it is reported
+on the `.batch` or numbered sub-step, not the top line. Two real examples from
+this configuration:
+
+| Job | Asked for | Actually used | Elapsed |
+|-----|-----------|---------------|---------|
+| preparation, 5-day window | 176 GB, 64 cores | 5.2 GB, one core busy | 13 m 54 s |
+| ROMS, 4-day window | 176 GB, 64 cores | 2.3 GB per task | 15 m 46 s |
+
+Read those two rows carefully, because they point in opposite directions:
+
+- The **preparation** job is single-threaded Python. `MaxRSS` is the whole
+  story, so it needs about 6 GB, not 176 GB, and 1 core, not 64.
+- The **model** is 64 MPI tasks, and `MaxRSS` is per task. Multiply: 64 × 2.3
+  GB is roughly 150 GB on the node, so its 176 GB request is about right.
+
+### 16.5 Choosing for the downloads
+
+The preparation job spends nearly all its time waiting for data to arrive over
+the network. Extra cores do not make a download faster. What matters is the
+**length of the window**, because the work is per day and per forecast run:
+
+| Window | Mercator download | ECMWF runs needed | Realistic total |
+|--------|-------------------|-------------------|-----------------|
+| 5 days | minutes | about 10 | under an hour |
+| 38 days | 2 h 14 m (measured) | 78, about 13 min each at `0p1` | the best part of a day |
+
+An ECMWF run at `0p1` means pulling roughly 70 MB to keep a 2 MB subset of our
+box, and the archive mirror is slow. At `0p25` the same run is several times
+smaller. A long hindcast at `0p1` therefore needs a time limit in days, not
+hours.
+
+Because the weather download is one process waiting on a network, it is worth
+running on its own rather than holding 64 cores idle:
+
+```bash
+cd python
+sbatch --ntasks=1 --cpus-per-task=1 --mem=8G --time=1-00:00:00 \
+       --job-name=gog_metdl --output=metdl.%j.log \
+       --wrap="bash run_gulfofguinea_forcing_scripts.sh -s metdl"
+```
+
+When it finishes, run the rest of the chain normally. Nothing is lost if that
+job is killed: already-downloaded runs are skipped on the next attempt.
+
+### 16.6 Choosing for the model
+
+ROMS splits the grid into tiles, one per MPI task, and the tiling is set in the
+ROMS settings file:
+
+```
+NtileI == 8      ! tiles across
+NtileJ == 8      ! tiles down
+```
+
+`NtileI × NtileJ` must equal `--ntasks` in `run/job_gog.sh`. 8 × 8 = 64 matches
+`--ntasks=64`. If you change one and not the other, ROMS stops at startup
+saying the partition does not match the number of nodes. `make_roms_in.py` does
+not touch these, so they stay as the template has them.
+
+For the time limit, measure one short run and scale. A 4-day window took 15 m
+46 s on 64 cores here, so roughly 4 minutes of wall clock per model day. A
+38-day hindcast at that rate is about 2.5 hours — then add generous headroom,
+because a run that is killed at 99% leaves you with nothing but restart files.
+The current `--time=5-00:00` is deliberately far more than any of these need.
+
+### 16.7 Changing them for one run only
+
+Anything in the `#SBATCH` block can be overridden on the `sbatch` command line,
+which wins over the file. This is the safe way to try a bigger limit without
+editing a script everyone shares:
+
+```bash
+sbatch --time=1-00:00:00 --mem=16G bash_scripts/job_forecast_prep.sh
+cd run && sbatch --time=12:00:00 job_gog.sh roms_gulfofguinea_20261114.in
+```
+
+`run_forecast_cycle.sh` passes only `--partition` and `--account` through to the
+two jobs it submits, so to change time or memory for a whole cycle you either
+edit the job scripts or submit the two jobs yourself as above.
+
+---
+
+## 17. Where your log files are
 
 Every run writes logs. Knowing which file to open — and what it means when the
 file does not exist — is the difference between a five-minute fix and a lost
 afternoon.
 
-### 16.1 The three kinds of log
+### 17.1 The three kinds of log
 
 | What ran | Log file | Set by |
 |----------|----------|--------|
@@ -970,7 +1128,7 @@ Two things about the model's logs surprise people:
 1. Their paths are **relative**, so they appear in whatever directory the job started in. `run_forecast_cycle.sh` submits with `--chdir=<repo>/run`, so look in `run/`. If you submitted by hand from somewhere else, they are in that directory instead.
 2. `.gitignore` lists `out.slurm.*` and `err.slurm.*`, so `git status` will never show them. They are on disk even though git ignores them.
 
-### 16.2 Finding the log for a job you already ran
+### 17.2 Finding the log for a job you already ran
 
 ```bash
 squeue -u $USER                     # jobs waiting or running, with their IDs
@@ -986,7 +1144,7 @@ ID, the preparation log is `…/logs/prep.<jobid>.log`, and the model logs end i
 sacct -j <jobid> --format=JobID%14,SubmitLine%150
 ```
 
-### 16.3 When there is no log file at all
+### 17.3 When there is no log file at all
 
 If `sacct` shows the job as `FAILED` after only a few seconds and **no log file
 was created anywhere**, the job died before your script started running. The log
@@ -1016,7 +1174,7 @@ touch $DATA_ROOT/out/forecast/logs/_writetest && \
 
 If that prints `Permission denied`, you have found the problem.
 
-### 16.4 Checking every folder at once on a shared system
+### 17.4 Checking every folder at once on a shared system
 
 The preparation steps write into many folders. If even one of them is not
 writable by you, the chain fails partway through. Check them all before you run
@@ -1069,7 +1227,7 @@ ln -s /shared/path/data/imp_files/*.nc $DATA_ROOT/data/imp_files/
 
 Symbolic links cost no disk space, and you only need to read those files.
 
-### 16.5 A missing second job
+### 17.5 A missing second job
 
 `run_forecast_cycle.sh` prints **two** job IDs: the preparation job, then the
 model job that depends on it. If you only saw one, the second `sbatch` was
@@ -1079,7 +1237,7 @@ output.
 
 ---
 
-## 17. Sharing the system with colleagues
+## 18. Sharing the system with colleagues
 
 Everything in this section comes from problems that actually happened on this
 setup. If you are the only person using your data tree, you can skip it.
@@ -1090,15 +1248,15 @@ several people can use. That saves a great deal of disk, and it means your
 colleague's downloads save you a download. It also means you can stand on each
 other's toes in three specific ways.
 
-### 17.1 Folders your colleagues created
+### 18.1 Folders your colleagues created
 
 Whoever creates a folder owns it, and by default the group can read it but not
 write to it. The first person to run a step creates the folder; everyone else
 then fails. Worse, the failure can be invisible: if Slurm cannot create the log
 file, the job is killed before your script runs and there is no log to read
-(section 16.3).
+(section 17.3).
 
-Check every folder before your first run, with the loop in section 16.4. Ask the
+Check every folder before your first run, with the loop in section 17.4. Ask the
 owner to run `chmod -R g+w <folder>` on anything that comes back as not
 writable — the `-R` matters, because folder permission controls who can create
 files while each *file's* permission controls who can overwrite it.
@@ -1107,7 +1265,7 @@ Then make sure everyone sharing the tree sets `umask 002` in their `~/.bashrc`,
 so the files they create from then on stay group-writable. Without that, the
 problem comes back with every new file.
 
-### 17.2 Two people, one start date
+### 18.2 Two people, one start date
 
 Model output goes to `out/forecast/<START_DATE><OUTPUT_SUFFIX>/`. If two people
 run the same start date with no suffix, the second run writes over the first
@@ -1124,7 +1282,7 @@ squeue -p <your partition>             # what is running right now, for everyone
 Remember that `squeue -p` shows every user's jobs, not only yours. Use
 `squeue -u $USER` for your own.
 
-### 17.3 Files you share whether you mean to or not
+### 18.3 Files you share whether you mean to or not
 
 | What | Shared? | What happens if two people run at once |
 |------|---------|----------------------------------------|
@@ -1134,7 +1292,7 @@ Remember that `squeue -p` shows every user's jobs, not only yours. Use
 | Forcing files in `blk/` | by model and grid | a 0.25° and a 0.1° run do not collide, but two 0.25° runs of the same date do |
 | Model output in `out/forecast/` | separated by `OUTPUT_SUFFIX` | with the suffix, never; without it, silent overwriting |
 
-### 17.4 A short check before you submit
+### 18.4 A short check before you submit
 
 ```bash
 python python/site_paths.py            # are my paths what I think they are?
@@ -1149,7 +1307,7 @@ section before it reaches the queue.
 
 ---
 
-## 18. How to know it worked
+## 19. How to know it worked
 
 After the preparation steps, check that the files exist and look sensible:
 
@@ -1172,7 +1330,7 @@ suspect file and run the step again.
 
 ---
 
-## 19. What each step actually does
+## 20. What each step actually does
 
 Read this once and the scripts stop being a black box.
 
@@ -1194,7 +1352,7 @@ Then ROMS runs, reading those files and writing output into
 
 ---
 
-## 20. When something goes wrong
+## 21. When something goes wrong
 
 | What you see | What it means and what to do |
 |--------------|------------------------------|
@@ -1217,11 +1375,15 @@ Then ROMS runs, reading those files and writing output into
 | `ERROR: ROMS executable not found or not executable` | `ROMS_EXE` points somewhere wrong. Check the path, and that the file has execute permission. |
 | Job sits as `PENDING / ReqNodeNotAvail` | The cluster is in maintenance. `scontrol show reservation` tells you until when. |
 | A download fails part-way | Run the step again. Completed files are skipped, so it resumes rather than starting over. |
-| A colleague's model output disappeared | Two runs used the same start date and wrote to the same output folder. Check `OUTPUT_SUFFIX` is set in `site.conf` — see section 17.2. |
-| Job `FAILED` after a few seconds, no log file anywhere | Slurm could not create its output file. Almost always the log directory is not writable by you — see section 16.3. |
-| `Permission denied` writing to `inp/…`, `out/…` or `data/…` | A colleague owns that folder and the group cannot write. Ask them for `chmod g+w`, or set `DATA_ROOT` to a directory you own — see section 16.4. |
-| `run_forecast_cycle.sh` printed only one job ID | The model job was rejected at submission. The error is in your terminal, not in a log — see section 16.5. |
+| A colleague's model output disappeared | Two runs used the same start date and wrote to the same output folder. Check `OUTPUT_SUFFIX` is set in `site.conf` — see section 18.2. |
+| Job `FAILED` after a few seconds, no log file anywhere | Slurm could not create its output file. Almost always the log directory is not writable by you — see section 17.3. |
+| `Permission denied` writing to `inp/…`, `out/…` or `data/…` | A colleague owns that folder and the group cannot write. Ask them for `chmod g+w`, or set `DATA_ROOT` to a directory you own — see section 17.4. |
+| `run_forecast_cycle.sh` printed only one job ID | The model job was rejected at submission. The error is in your terminal, not in a log — see section 17.5. |
 | Everything is too slow or too large | Shrink the window (`-b 0 -f 1`), or run `-s met` only. Section 3 shows what each extra day costs. |
+| `sacct` says `TIMEOUT` and the log stops mid-sentence | The job hit its `--time` limit and was killed. Raise it (the queue allows up to 14 days) and resubmit — finished downloads are skipped — see section 16.2. |
+| `oom-kill` or `Out Of Memory` in the log | The job used more than its `--mem`. Check what it really needed with `sacct … MaxRSS` and raise it — section 16.4. |
+| The job sits `PENDING` forever with reason `Resources` | You may have asked for more memory or cores than a node has. `p_omg_1` nodes have 64 cores and about 256 GB — section 16.3. |
+| ROMS stops at startup complaining about the partition or number of nodes | `NtileI × NtileJ` in the settings file does not equal `--ntasks` in `run/job_gog.sh` — section 16.6. |
 | The tide is too weak in the first day or two of a run | Normal for a cold start: `RAMP_TIDES` fades the tide up over about three days. Use results from after the ramp, or hot start instead — section 15.5. |
 | High tide happens at the wrong time of day | The tide file's phase reference date is wrong or missing. Check `zero_phase_date` in the tide file, or `TIDE_START` if it has none — section 14.3. |
 | `-H` stopped the run saying no snapshot was found | No earlier run reached your start date on the shared clock. Do one cold-started run first (`-c`), then hot start from it — section 15.6. |
@@ -1230,9 +1392,9 @@ Then ROMS runs, reading those files and writing output into
 
 ---
 
-## 21. Reference tables
+## 22. Reference tables
 
-### 21.1 The pipeline
+### 22.1 The pipeline
 
 | Step | Script in `python/` | Produces |
 |------|--------------------|----------|
@@ -1253,7 +1415,7 @@ run by hand when the grid or the year changes (section 14).
 `python/N/` contains a fixed-date reanalysis downloader that is not part of this
 pipeline.
 
-### 21.2 The driver scripts
+### 22.2 The driver scripts
 
 | Script | Where it runs | What it does |
 |--------|---------------|--------------|
@@ -1265,7 +1427,7 @@ pipeline.
 | `run/build_roms.sh` | login node | compiles ROMS |
 | `run/job_gog.sh` | compute node | runs the model |
 
-### 21.3 Weather data availability
+### 22.3 Weather data availability
 
 Measured on 2026-11-12 by asking each source for individual forecast runs:
 
@@ -1287,7 +1449,7 @@ curl -I https://storage.googleapis.com/ecmwf-open-data/YYYYMMDD/00z/ifs/0p25/ope
 
 A response of `200` means that run is available; `404` means it is not.
 
-### 21.4 Grid spacing choices
+### 22.4 Grid spacing choices
 
 | Setting | Points over our region | Available from | Notes |
 |---------|-----------------------|----------------|-------|
@@ -1310,18 +1472,19 @@ step deletes every temporary file in *its own* scratch folder when it finishes,
 so a shared folder would let a run that is finishing wipe the downloads of one
 still in progress. They are also per user, for the same reason.
 
-### 21.5 Settings summary
+### 22.5 Settings summary
 
 | File | Holds | Typical reason to edit |
 |------|-------|------------------------|
 | `bash_scripts/site.conf` | where things are: `DATA_ROOT`, conda, Slurm queue | moving to a new computer |
 | `bash_scripts/window.conf` | what to run: dates, weather model and grid | every new forecast or hindcast |
 | `run/roms_gulfofguinea.in` | the model's physics, tiling and output settings, and `TIDENAME` | changing the science, or using a new tide file |
+| `bash_scripts/job_forecast_prep.sh` | cores, memory, time limit for the downloads | a long window needs a long `--time` |
 | `run/job_gog.sh` | cores, memory, time limit for the model run | matching your machine |
 
 ---
 
-## 22. Credit where it is due
+## 23. Credit where it is due
 
 ECMWF open data are published under CC BY 4.0: credit ECMWF when you use or
 share them. Copernicus Marine and CEMS/GloFAS have their own terms — cite them

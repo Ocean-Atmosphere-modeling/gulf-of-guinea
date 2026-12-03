@@ -13,7 +13,7 @@
 
 #SBATCH --cpus-per-task=1                 # Cores per task (>1 if multithread tasks)
 #SBATCH --mem=180000                      # Real memory (RAM) required (MB) per node
-#SBATCH --time=3-00:00                   # Total run time limit (DD-HH:MM)
+#SBATCH --time=5-00:00                   # Total run time limit (DD-HH:MM)
 #SBATCH --output=out.slurm.%N.%j          # STDOUT output file
 #SBATCH --error=err.slurm.%N.%j           # STDERR output file (optional but recommended)
 #SBATCH --export=ALL                      # Export you current env to the job env

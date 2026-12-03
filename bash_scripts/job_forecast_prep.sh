@@ -16,7 +16,7 @@
 #SBATCH --ntasks-per-node=64
 #SBATCH --cpus-per-task=1
 #SBATCH --mem=180000
-#SBATCH --time=04:00:00
+#SBATCH --time=2-00:00:00
 #SBATCH --requeue
 #SBATCH --output=/projects/f_omg_1/moa/africa/out/forecast/logs/prep.%j.log
 #SBATCH --export=ALL
