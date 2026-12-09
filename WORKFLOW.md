@@ -242,18 +242,24 @@ curl -sL -H "PRIVATE-TOKEN: $key"   https://ewds.climate.copernicus.eu/api/profi
 ```
 
 Note that this is the Early Warning Data Store (`ewds.climate.copernicus.eu`),
-**not** the Climate Data Store (`cds.climate.copernicus.eu`). They are separate
-services with separate accounts and tokens, which is why the `url:` line above
-points at `ewds`. A Climate Data Store token will not work here.
+**not** the Climate Data Store (`cds.climate.copernicus.eu`). GloFAS is
+published on the Early Warning Data Store and on no other service, which is why
+the `url:` line above points at `ewds`. Point it at the Climate Data Store and
+the download fails with `404 ... dataset not found`, because that dataset does
+not exist there — the commonest way this step breaks.
 
-Each service issues its **own** token, even though you sign in with the same
-ECMWF account. If you already use the Climate Data Store for other work, keep
-that `~/.cdsapirc` and point this pipeline at the Early Warning Data Store with
-environment variables instead of editing the file:
+With a single ECMWF login the **same token usually works on both** services, so
+the thing to get right is the address and the licences, not which token you
+copied. You can check what a token is accepted for with the two `curl` commands
+above.
+
+`python/make_rivers_GulfOfGuinea.py` now has the Early Warning address written
+into it and reads only the `key:` line from `~/.cdsapirc`, so a file left
+pointing at the Climate Data Store no longer breaks the river step. If you
+prefer not to keep a file at all, set the token in the environment instead:
 
 ```bash
-export CDSAPI_URL=https://ewds.climate.copernicus.eu/api
-export CDSAPI_KEY=<your EWDS token>
+export CDSAPI_KEY=<your token>
 ```
 
 To check which service a token belongs to:
@@ -1366,7 +1372,8 @@ Then ROMS runs, reading those files and writing output into
 | `make_roms_in.py` says the forcing file is missing | The `frc` step has not run for the resolution you have now selected. Run it, or switch `ECMWF_RESOL` back. |
 | `cdsapi is not installed` | `pip install cdsapi`, then create `~/.cdsapirc` as in section 6. |
 | `error: give --glofas-file or --download` | `make_rivers_GulfOfGuinea.py` will not guess where its river data comes from. Use `--download --clobber` (as the step runner does), or point it at a file you already have with `--glofas-file`. |
-| `403 Client Error: Forbidden` while downloading GloFAS, with no further detail | Your token is for the Climate Data Store, not the Early Warning Data Store. They are separate services with separate tokens — see section 6. |
+| `403 Client Error: Forbidden` while downloading GloFAS, with no further detail | The service will not accept your token for this dataset. Check it is current, and that you have accepted both the site terms and the CEMS-FLOODS datasets licence — a token that works elsewhere does not carry those acceptances. See section 6. |
+| `404 ... dataset cems-glofas-historical not found`, with `cds.climate.copernicus.eu` in the URL | The request went to the Climate Data Store, where GloFAS does not exist. Put `url: https://ewds.climate.copernicus.eu/api` in `~/.cdsapirc`, or clear a stale `CDSAPI_URL` from your environment — section 6. |
 | `403 … user didn't accept all required site policies` | The message names what is missing, usually `Terms of use of the CEMS Early Warning Data Store`. Open the URL it prints, log in, and accept. This is separate from the dataset licence — see section 6. |
 | Copernicus Marine refuses to authenticate | Run `copernicusmarine login` again. Check the credentials file is readable. |
 | Errors mentioning GRIB or missing variables | cfgrib and eccodes do not match. Reinstall both from conda-forge, not pip. |

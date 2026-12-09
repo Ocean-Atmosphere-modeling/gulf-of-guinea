@@ -81,12 +81,38 @@ MAX_PERSIST_GAP_DAYS = 10
 # END USER SETTINGS -----------------------------------------------------------
 
 
+# cems-glofas-historical is published on the Copernicus Early Warning Data
+# Store and on no other service, so the address is fixed here rather than taken
+# from ~/.cdsapirc. Most tutorials (and the Climate Data Store's own setup page)
+# leave that file pointing at cds.climate.copernicus.eu, where this dataset does
+# not exist; the download then fails with '404 ... dataset not found'. Only the
+# API key is read from the file. The same token works on both stores.
+EWDS_API = 'https://ewds.climate.copernicus.eu/api'
+
+
+def ewds_key():
+    """The API token: $CDSAPI_KEY, else the key line of ~/.cdsapirc."""
+    key = os.environ.get('CDSAPI_KEY')
+    if key:
+        return key.strip()
+    rc = os.path.expanduser('~/.cdsapirc')
+    if os.path.exists(rc):
+        with open(rc) as fh:
+            for line in fh:
+                if line.strip().lower().startswith('key'):
+                    return line.split(':', 1)[1].strip()
+    raise SystemExit(
+        'No Copernicus API key found: put one in ~/.cdsapirc as\n'
+        '    url: ' + EWDS_API + '\n    key: <your token>\n'
+        'or set CDSAPI_KEY. Register at https://ewds.climate.copernicus.eu and '
+        'accept both the site terms and the CEMS-FLOODS datasets licence.')
+
+
 def available_months(year, product_type):
     """Months (ints) of `year` that EWDS has for this GloFAS v4 product,
     or None if the availability check itself fails."""
     import requests
-    url = ('https://ewds.climate.copernicus.eu/api/retrieve/v1/processes/'
-           'cems-glofas-historical/constraints')
+    url = EWDS_API + '/retrieve/v1/processes/cems-glofas-historical/constraints'
     q = {'system_version': ['version_4_0'], 'product_type': [product_type],
          'variable': ['average_river_discharge_in_the_last_24_hours'],
          'year': [str(year)]}
@@ -130,8 +156,8 @@ def download_glofas(year, months, fname, product_type='consolidated'):
     try:
         import cdsapi
     except ImportError:
-        raise SystemExit('cdsapi is not installed: pip install cdsapi, and set up '
-                         '~/.cdsapirc with url: https://ewds.climate.copernicus.eu/api')
+        raise SystemExit('cdsapi is not installed: pip install cdsapi, and put '
+                         'your token in ~/.cdsapirc (see ewds_key above)')
     request = {
         'system_version': ['version_4_0'],
         'hydrological_model': ['lisflood'],
@@ -147,7 +173,8 @@ def download_glofas(year, months, fname, product_type='consolidated'):
     }
     print(f'  Downloading GloFAS {product_type} {year} months {months[0]}-{months[-1]} '
           f'-> {fname}  (the EWDS queue can take a while)')
-    cdsapi.Client().retrieve('cems-glofas-historical', request, fname)
+    client = cdsapi.Client(url=EWDS_API, key=ewds_key())
+    client.retrieve('cems-glofas-historical', request, fname)
 
 
 def read_glofas(files, start, end, persist=False):
