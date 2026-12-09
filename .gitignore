@@ -22,3 +22,7 @@ logs/
 # The template run/roms_gulfofguinea.in IS tracked; these dated copies are
 # rebuilt every run and do not need to be stored.
 run/roms_gulfofguinea_*.in
+
+# macOS resource-fork sidecars and Finder metadata
+._*
+.DS_Store
