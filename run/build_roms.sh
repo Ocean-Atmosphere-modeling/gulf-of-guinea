@@ -189,7 +189,7 @@ export     MY_PROJECT_DIR=${PWD}
 # This script allows for differing paths to the code and inputs on other
 # computers.
 
- export       MY_ROMS_SRC=$(cd "$(dirname "${BASH_SOURCE[0]}")/../roms" && pwd)   # repo roms/ checkout
+ export       MY_ROMS_SRC=$(cd "$(dirname "${BASH_SOURCE[0]}")/../roms/roms" && pwd)   # repo roms/ checkout
 
 # Set path of the directory containing makefile configuration (*.mk) files.
 # The user has the option to specify a customized version of these files

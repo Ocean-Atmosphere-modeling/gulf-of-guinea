@@ -1,0 +1,12 @@
+key,variable,source,dataset_id,resolution,error_field,citation
+ostia,sst,cmems,METOFFICE-GLO-SST-L4-NRT-OBS-SST-V2,daily / 0.05 deg (~5.5 km),analysis_error,"UK Met Office OSTIA, Copernicus Marine SST_GLO_SST_L4_NRT_OBSERVATIONS_010_001"
+mur,sst,podaac,MUR-JPL-L4-GLOB-v4.1,daily / 0.01 deg (~1 km),analysis_error,"JPL MUR MEaSUREs Project, GHRSST L4 MUR v4.1, NASA PO.DAAC"
+remss,sst,podaac,MW_IR_OI-REMSS-L4-GLOB-v5.1,daily / 0.09 deg (~9 km),analysis_error,"Remote Sensing Systems, GHRSST L4 MW_IR OI v5.1, NASA PO.DAAC"
+multiobs_sss,sss,cmems,cmems_obs-mob_glo_phy-sss_nrt_multi_P1D,daily / 0.125 deg,sos_error,Copernicus Marine MULTIOBS_GLO_PHY_S_SURFACE_MYNRT_015_013
+smap_rss,sss,podaac,SMAP_RSS_L3_SSS_SMI_8DAY-RUNNINGMEAN_V6,daily maps of an 8-day running mean / 0.25 deg (~70 km footprint),sss_smap_unc,"Remote Sensing Systems SMAP L3 SSS V6, NASA PO.DAAC"
+smap_jpl,sss,podaac,SMAP_JPL_L3_SSS_CAP_8DAY-RUNNINGMEAN_V5,daily maps of an 8-day running mean / 0.25 deg (~60 km footprint),smap_sss_uncertainty,"JPL Combined Active-Passive SMAP L3 SSS V5.0, NASA PO.DAAC"
+duacs_l4,ssh,cmems,cmems_obs-sl_glo_phy-ssh_nrt_allsat-l4-duacs-0.125deg_P1D,daily / 0.125 deg,err_sla,"Copernicus Marine SEALEVEL_GLO_PHY_L4_NRT_008_046 (DUACS, AVISO+)"
+duacs_l3,ssh,cmems,"cmems_obs-sl_glo_phy-ssh_nrt_s3a-l3-duacs_PT1S,cmems_obs-...",1 Hz along-track (~7 km) / 10-27 day repeat,-,"Copernicus Marine SEALEVEL_GLO_PHY_L3_NRT_008_044 (DUACS, AVISO+)"
+uhslc,ssh,uhslc,fast-delivery hourly,hourly / point,-,"University of Hawaii Sea Level Center, fast-delivery research-quality dataset"
+insitu_oa,ts,cmems,cmems_obs-ins_glo_phy-temp-sal_nrt_oa_P1M,monthly / 0.25 deg / standard depth levels,-,Copernicus Marine INSITU_GLO_PHY_TS_OA_NRT_013_002
+insitu_profiles,ts,cmems,cmems_obs-ins_glo_phybgcwav_mynrt_na_irr,irregular / individual profiles,-,Copernicus Marine INSITU_GLO_PHYBGCWAV_DISCRETE_MYNRT_013_030
