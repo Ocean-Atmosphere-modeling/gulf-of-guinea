@@ -39,15 +39,24 @@ echo "job       : ${SLURM_JOB_ID}"
 echo "started   : $(date -u +%Y-%m-%dT%H:%M:%SZ)"
 echo
 
+# The executed copy goes to results/, never back onto the source notebook.
+# An executed notebook embeds absolute paths and a home directory in its
+# output, so the tracked file stays output-free and the run-specific copy is
+# treated as a result like any figure or table.
+TAG="${GOGVAL_RUN_TAG:-$(date -u +%Y%m%d)}"
+mkdir -p results
+
 jupyter nbconvert \
     --to notebook \
     --execute \
     --ExecutePreprocessor.timeout=5400 \
     --ExecutePreprocessor.kernel_name=python3 \
-    --output validate_run.ipynb \
-    --output-dir . \
+    --output "validate_run_${TAG}.ipynb" \
+    --output-dir results \
     validate_run.ipynb
 rc=$?
+
+echo "executed copy: results/validate_run_${TAG}.ipynb"
 
 echo
 echo "finished  : $(date -u +%Y-%m-%dT%H:%M:%SZ)  exit=${rc}"

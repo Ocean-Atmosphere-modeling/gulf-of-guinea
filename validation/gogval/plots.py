@@ -22,35 +22,75 @@ import matplotlib as mpl
 import matplotlib.pyplot as plt
 
 
-def apply_style(sizes=(8, 7, 6)) -> None:
-    """Publication rcParams: role-mapped size ladder, open frame, 300 dpi."""
-    base, secondary, tick = sizes
+#: Role-mapped size ladders: (base, secondary, tick).
+#:
+#: ``base``       titles, axis labels, series identity
+#: ``secondary``  legend and annotation text
+#: ``tick``       tick labels
+#:
+#: ``presentation`` is the default here because these figures are read on a
+#: screen and dropped into slides, where print sizes are unreadable. The
+#: rule of thumb is that text should be legible when the figure is about
+#: 25 cm wide on a projector; 15 pt in a 10-inch-wide figure clears that.
+PRESETS = {
+    "presentation": dict(sizes=(15, 13, 12), linewidth=1.8, axes_linewidth=1.0,
+                         tick_size=5, tick_width=1.0),
+    "paper": dict(sizes=(8, 7, 6), linewidth=1.2, axes_linewidth=0.6,
+                  tick_size=3, tick_width=0.6),
+}
+
+#: Resolution every figure is written at. 300 dpi is the floor for print and
+#: is comfortably above what a projector resolves, so one value serves both.
+SAVE_DPI = 300
+
+
+def apply_style(preset: str = "presentation", sizes=None, dpi: int = SAVE_DPI) -> None:
+    """Set the rcParams. Call once before plotting.
+
+    Parameters
+    ----------
+    preset
+        ``"presentation"`` (default) or ``"paper"``. See :data:`PRESETS`.
+    sizes
+        Override the preset's ``(base, secondary, tick)`` ladder.
+    dpi
+        Resolution for saved figures. The on-screen figure is drawn at half
+        this, which keeps inline rendering quick without changing what is
+        written to disk.
+    """
+    if preset not in PRESETS:
+        raise ValueError(f"preset must be one of {sorted(PRESETS)}, got {preset!r}")
+    p = PRESETS[preset]
+    base, secondary, tick = sizes or p["sizes"]
     mpl.rcParams.update(
         {
             "font.family": "sans-serif",
             "font.size": base,
             "axes.labelsize": base,
             "axes.titlesize": base,
+            "figure.titlesize": base,
             "legend.fontsize": secondary,
+            "legend.title_fontsize": secondary,
             "xtick.labelsize": tick,
             "ytick.labelsize": tick,
-            "axes.linewidth": 0.6,
+            "axes.linewidth": p["axes_linewidth"],
             "xtick.direction": "out",
             "ytick.direction": "out",
-            "xtick.major.size": 3,
-            "ytick.major.size": 3,
-            "xtick.major.width": 0.6,
-            "ytick.major.width": 0.6,
+            "xtick.major.size": p["tick_size"],
+            "ytick.major.size": p["tick_size"],
+            "xtick.major.width": p["tick_width"],
+            "ytick.major.width": p["tick_width"],
             "axes.spines.top": False,
             "axes.spines.right": False,
             "axes.grid": False,
             "legend.frameon": False,
-            "figure.dpi": 150,
-            "savefig.dpi": 300,
+            "figure.dpi": max(dpi // 2, 72),
+            "savefig.dpi": dpi,
             "savefig.bbox": "tight",
             "axes.titleweight": "normal",
             "axes.titlelocation": "left",
-            "lines.linewidth": 1.2,
+            "lines.linewidth": p["linewidth"],
+            "patch.linewidth": p["axes_linewidth"],
             "pdf.fonttype": 42,
             "ps.fonttype": 42,
         }
@@ -82,12 +122,51 @@ def _seq_limits(a, lo: float = 2.0, hi: float = 98.0) -> tuple[float, float]:
 # --------------------------------------------------------------------------
 
 
+def _smooth_nan(f: np.ndarray, size: int) -> np.ndarray:
+    """Boxcar smooth that ignores missing data.
+
+    Contouring a noisy field directly produces fragmented spaghetti that
+    carries no information.  Smoothing first is standard practice for a
+    contour *overlay*; the shading underneath is always the unsmoothed
+    field, so no value is hidden by this.
+    """
+    if size <= 1:
+        return f
+    try:
+        from scipy.ndimage import uniform_filter
+    except ImportError:  # pragma: no cover
+        return f
+    good = np.isfinite(f)
+    v = np.where(good, f, 0.0)
+    num = uniform_filter(v, size=size, mode="nearest")
+    den = uniform_filter(good.astype(float), size=size, mode="nearest")
+    # Require a third of the window to be valid, so the smoothed field does
+    # not bleed across a coastline.
+    return np.where(den > 0.33, num / np.maximum(den, 1e-9), np.nan)
+
+
 def map_field(ax, lon, lat, field, *, diverging: bool = False, label: str = "",
-              title: str = "", vmin=None, vmax=None, cmap=None, coast=True):
+              title: str = "", vmin=None, vmax=None, cmap=None, coast=True,
+              contours=None, contour_ref=None, contour_smooth: int = 9,
+              contour_fmt: str = "%g"):
     """Draw one 2-D field on a lon/lat axis, with a colorbar.
 
     ``diverging=True`` centres the colour scale on zero, which is the only
     correct choice for a signed quantity such as bias.
+
+    Parameters
+    ----------
+    contours
+        Levels to draw as labelled iso-lines over the shading.  ``None``
+        draws none; a list gives those levels; ``"auto"`` picks about four
+        round levels across the colour range.
+    contour_ref
+        One level drawn heavier than the rest, because it means something:
+        0 for a bias (the line separating too-high from too-low), 1 for a
+        variability ratio (model as variable as the observations).
+    contour_smooth
+        Width, in grid cells, of the boxcar applied **before contouring
+        only**.  The colour shading is never smoothed.
     """
     f = np.squeeze(np.asarray(field))
     if f.ndim != 2:
@@ -107,6 +186,36 @@ def map_field(ax, lon, lat, field, *, diverging: bool = False, label: str = "",
 
     pc = ax.pcolormesh(np.asarray(lon), np.asarray(lat), f,
                        vmin=vmin, vmax=vmax, cmap=cmap, shading="auto", rasterized=True)
+
+    # ---- iso-lines over the shading -------------------------------------
+    if contours is not None:
+        if isinstance(contours, str) and contours == "auto":
+            levels = mpl.ticker.MaxNLocator(nbins=4, prune=None).tick_values(vmin, vmax)
+            levels = [lv for lv in levels if vmin < lv < vmax]
+        else:
+            levels = [lv for lv in np.atleast_1d(contours) if vmin <= lv <= vmax]
+
+        # Smoothing fills a little way into the land mask, and a contour
+        # that crosses there traces the coastline instead of the field.
+        # Restore the original missing-data footprint before contouring.
+        fs = _smooth_nan(f, contour_smooth)
+        fs = np.where(np.isfinite(f), fs, np.nan)
+        X, Y = np.asarray(lon), np.asarray(lat)
+
+        minor = [lv for lv in levels if contour_ref is None or not np.isclose(lv, contour_ref)]
+        if minor:
+            cs = ax.contour(X, Y, fs, levels=sorted(minor), colors="0.15",
+                            linewidths=0.7, alpha=0.9)
+            ax.clabel(cs, cs.levels, fmt=contour_fmt, inline=True,
+                      fontsize=mpl.rcParams["xtick.labelsize"] - 2)
+        if contour_ref is not None and vmin <= contour_ref <= vmax:
+            # The reference level carries meaning on its own, so it is drawn
+            # heavier: zero bias, or a model as variable as the observations.
+            cs0 = ax.contour(X, Y, fs, levels=[contour_ref], colors="k",
+                             linewidths=1.6)
+            ax.clabel(cs0, cs0.levels, fmt=contour_fmt, inline=True,
+                      fontsize=mpl.rcParams["xtick.labelsize"] - 1)
+
     if coast:
         _add_coast(ax)
     ax.set_title(title)
@@ -133,21 +242,31 @@ def _add_coast(ax):
 
 #: How each skill field is drawn: (diverging?, colour limits, label, title).
 _PANEL_SPEC = {
-    "bias": dict(diverging=True, lim=None, label="bias [{u}]",
-                 title="Bias (model - observation)"),
-    "rmse": dict(diverging=False, lim=None, label="RMSE [{u}]", title="RMSE"),
+    # Titles stay short: at presentation text sizes a long title overruns the
+    # axes and collides with the colorbar. What the sign means is on the
+    # colorbar label and in the caption, not repeated here.
+    # ``contours`` are the iso-lines drawn over the shading; ``ref`` is the
+    # one level drawn heavier because it means something by itself.
+    "bias": dict(diverging=True, lim=None, label="bias, model - obs [{u}]",
+                 title="Bias", contours="auto", ref=0.0, fmt="%+.2f"),
+    "rmse": dict(diverging=False, lim=None, label="RMSE [{u}]", title="RMSE",
+                 contours="auto", ref=None, fmt="%.2f"),
     "crmse": dict(diverging=False, lim=None, label="centred RMSE [{u}]",
-                  title="Centred RMSE"),
+                  title="Centred RMSE", contours="auto", ref=None, fmt="%.2f"),
+    # Correlation thresholds people actually quote, rather than round numbers.
     "r": dict(diverging=False, lim=(0.0, 1.0), label="correlation r",
-              title="Correlation in time"),
+              title="Correlation in time", contours=(0.5, 0.8, 0.9),
+              ref=None, fmt="%.1f"),
     "sd_ratio": dict(diverging=False, lim=(0.0, 2.0), label="sd(model) / sd(obs)",
-                     title="Variability ratio"),
+                     title="Variability ratio", contours=(0.5, 0.75, 1.25, 1.5),
+                     ref=1.0, fmt="%.2g"),
 }
 
 
 def skill_map_panel(skill_ds, lon, lat, *, variable: str, product: str,
-                    units: str = "", figsize=(11, 3.3),
-                    panels: tuple[str, ...] = ("bias", "rmse", "r")):
+                    units: str = "", figsize=(13, 4.3),
+                    panels: tuple[str, ...] = ("bias", "rmse", "r"),
+                    contours: bool = True, contour_smooth: int = 9):
     """Three skill fields side by side on one row.
 
     The default set answers three different questions, none of which is
@@ -160,6 +279,14 @@ def skill_map_panel(skill_ds, lon, lat, *, variable: str, product: str,
     reference levels - the bias is identically zero by construction, and
     plotting it shows only rounding noise.  Pass
     ``panels=("sd_ratio", "rmse", "r")`` in that case.
+
+    ``contours`` adds labelled iso-lines of each field, at levels chosen per
+    field in :data:`_PANEL_SPEC`: round values for bias and RMSE, and the
+    thresholds people actually quote for correlation (0.5, 0.8, 0.9).  The
+    zero-bias line and the unit variability-ratio line are drawn heavier,
+    since each separates two different statements about the model.  Set
+    ``contours=False`` for plain shading, or raise ``contour_smooth`` if a
+    noisy field still produces broken lines.
     """
     fig, axes = plt.subplots(1, len(panels), figsize=figsize,
                              constrained_layout=True)
@@ -172,7 +299,11 @@ def skill_map_panel(skill_ds, lon, lat, *, variable: str, product: str,
                   vmin=vmin, vmax=vmax,
                   cmap="PuOr_r" if key == "sd_ratio" else None,
                   label=spec["label"].format(u=units),
-                  title=f"{letter}  {spec['title']}")
+                  title=f"{letter}  {spec['title']}",
+                  contours=spec.get("contours") if contours else None,
+                  contour_ref=spec.get("ref"),
+                  contour_smooth=contour_smooth,
+                  contour_fmt=spec.get("fmt", "%g"))
 
     n = int(np.nanmax(np.asarray(skill_ds["n"])))
     fig.suptitle(f"{variable.upper()} against {product}   (up to n = {n} days per cell)",
@@ -186,7 +317,7 @@ def skill_map_panel(skill_ds, lon, lat, *, variable: str, product: str,
 
 
 def series_panel(series_by_region: dict, *, variable: str, units: str,
-                 which: str = "bias", figsize=(7, 3.2), ax=None):
+                 which: str = "bias", figsize=(11, 4.3), ax=None):
     """One line per region: how a score evolves through the run.
 
     A bias that is flat is an offset inherited from the initial and boundary
@@ -219,7 +350,7 @@ def series_panel(series_by_region: dict, *, variable: str, units: str,
 # --------------------------------------------------------------------------
 
 
-def taylor_diagram(points: pd.DataFrame, *, ax=None, figsize=(5.0, 4.6),
+def taylor_diagram(points: pd.DataFrame, *, ax=None, figsize=(8.0, 6.6),
                    title: str = "Model skill"):
     """Taylor diagram from a frame with ``sd_ratio``, ``r`` and ``label``.
 
@@ -239,11 +370,14 @@ def taylor_diagram(points: pd.DataFrame, *, ax=None, figsize=(5.0, 4.6),
     rmax = max(1.6, float(np.nanmax(points["sd_ratio"])) * 1.15)
     ax.set_ylim(0, rmax)
 
-    # Correlation gridlines along the azimuth.
+    # Correlation gridlines along the azimuth.  The azimuthal tick labels
+    # ARE the correlation axis, so the word sits outside the arc at 45
+    # degrees where nothing else is drawn — at presentation text sizes an
+    # inside label lands on top of the 0.6 and 0.8 ticks.
     rticks = [0.0, 0.2, 0.4, 0.6, 0.8, 0.9, 0.95, 0.99, 1.0]
     ax.set_thetagrids(np.degrees(np.arccos(rticks)), labels=[f"{t:g}" for t in rticks])
-    ax.text(np.radians(45), rmax * 1.18, "correlation", ha="center", va="center",
-            fontsize=mpl.rcParams["legend.fontsize"], color=META_GREY)
+    ax.text(np.radians(45), rmax * 1.42, "correlation", ha="center", va="center",
+            fontsize=mpl.rcParams["axes.labelsize"], color=META_GREY)
 
     # Arcs of constant centred RMSE about the reference point.
     th = np.linspace(0, np.pi / 2, 200)
@@ -255,7 +389,7 @@ def taylor_diagram(points: pd.DataFrame, *, ax=None, figsize=(5.0, 4.6),
         keep = rr <= rmax
         ax.plot(tt[keep], rr[keep], color="0.85", lw=0.5, zorder=0)
 
-    ax.plot(0, 1.0, "k*", ms=9, zorder=5)
+    ax.plot(0, 1.0, "k*", ms=14, zorder=5)
     ax.annotate("observation", xy=(0, 1.0), xytext=(np.radians(6), 1.12),
                 fontsize=mpl.rcParams["legend.fontsize"], color=META_GREY)
 
@@ -264,12 +398,15 @@ def taylor_diagram(points: pd.DataFrame, *, ax=None, figsize=(5.0, 4.6),
         if not np.isfinite(r):
             continue
         ax.plot(np.arccos(np.clip(r, -1, 1)), float(row["sd_ratio"]),
-                "o", ms=5, label=str(row["label"]))
+                "o", ms=8, label=str(row["label"]))
 
     ax.set_rlabel_position(100)
-    ax.set_ylabel("normalised standard deviation", labelpad=22)
-    ax.set_title(title, pad=18)
-    ax.legend(loc="upper right", bbox_to_anchor=(1.38, 1.05))
+    ax.set_ylabel("normalised standard deviation", labelpad=26)
+    ax.set_title(title, pad=26)
+    # Below the quarter-circle, not beside it: the top-right of this axes is
+    # where the correlation ticks live, and a legend there covers them.
+    ax.legend(loc="upper center", bbox_to_anchor=(0.5, -0.06), ncols=2,
+              handletextpad=0.4, columnspacing=1.2, borderaxespad=0.0)
     return fig, ax
 
 
@@ -279,7 +416,7 @@ def taylor_diagram(points: pd.DataFrame, *, ax=None, figsize=(5.0, 4.6),
 
 
 def profile_panel(depth, bias, rmse, n, *, variable: str, units: str,
-                  figsize=(5.6, 4.2), max_depth: float = 1000.0):
+                  figsize=(11, 5.2), max_depth: float = 1000.0):
     """Bias and RMSE as a function of depth, with the sample count beside them."""
     fig, axes = plt.subplots(1, 3, figsize=figsize, sharey=True, constrained_layout=True)
     d = np.asarray(depth)
@@ -344,13 +481,14 @@ def cotidal_map(ax, lon, lat, amplitude, phase, *, constituent: str,
             continue
         if label_levels and theta % (2 * phase_step) == 0:
             try:
-                ax.clabel(cs, cs.levels, fmt=lambda _v, _t=theta: f"{int(_t)}", fontsize=5)
+                ax.clabel(cs, cs.levels, fmt=lambda _v, _t=theta: f"{int(_t)}",
+                          fontsize=mpl.rcParams["xtick.labelsize"])
             except Exception:
                 pass
     return pc
 
 
-def constants_scatter(df: pd.DataFrame, *, figsize=(7.2, 3.3)):
+def constants_scatter(df: pd.DataFrame, *, figsize=(11, 4.4)):
     """Model vs observed amplitude and phase, one marker per station/constituent.
 
     Expects columns ``amplitude_model``, ``amplitude_obs``, ``phase_model``,
@@ -358,8 +496,8 @@ def constants_scatter(df: pd.DataFrame, *, figsize=(7.2, 3.3)):
     """
     fig, axes = plt.subplots(1, 2, figsize=figsize, constrained_layout=True)
     for cn, sub in df.groupby("constituent"):
-        axes[0].plot(sub["amplitude_obs"], sub["amplitude_model"], "o", ms=5, label=cn)
-        axes[1].plot(sub["phase_obs"], sub["phase_model"], "o", ms=5, label=cn)
+        axes[0].plot(sub["amplitude_obs"], sub["amplitude_model"], "o", ms=8, label=cn)
+        axes[1].plot(sub["phase_obs"], sub["phase_model"], "o", ms=8, label=cn)
 
     lim = float(np.nanmax([df["amplitude_obs"].max(), df["amplitude_model"].max()])) * 1.1
     axes[0].plot([0, lim], [0, lim], color=META_GREY, lw=0.6, zorder=0)

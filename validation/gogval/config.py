@@ -10,6 +10,7 @@ environment variable of the same name.
 from __future__ import annotations
 
 import os
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -19,23 +20,71 @@ import pandas as pd
 # --------------------------------------------------------------------------
 # Paths
 # --------------------------------------------------------------------------
+#
+# Nothing below is hard-coded to one person's account.  Everything is read
+# from the repository's own ``bash_scripts/site.conf`` — the same file the
+# forecast pipeline reads — or from an environment variable of the same
+# name, which takes precedence.  Clone the repo somewhere else, point
+# site.conf at your own paths, and the validation follows.
 
-#: Root of the shared Gulf of Guinea data tree (``DATA_ROOT`` in site.conf).
-DATA_ROOT = Path(os.environ.get("DATA_ROOT", "/projects/f_omg_1/moa/africa"))
+#: Repository root, found from this file's own location
+#: (``<repo>/validation/gogval/config.py``).
+REPO_ROOT = Path(__file__).resolve().parents[2]
+
+#: The pipeline's machine-specific settings file.
+SITE_CONF = REPO_ROOT / "bash_scripts" / "site.conf"
+
+
+def site_setting(key: str, default: str | None = None) -> str | None:
+    """One setting, with the pipeline's own precedence: environment, then
+    ``site.conf``, then ``default``.
+
+    ``site.conf`` is plain ``KEY=value`` lines so that bash and Python always
+    agree about where things live.  Values may contain ``$VAR`` references,
+    which are expanded here exactly as the shell would expand them.
+    """
+    raw = os.environ.get(key)
+    if raw is None and SITE_CONF.is_file():
+        pattern = re.compile(rf"^\s*{re.escape(key)}\s*=\s*(.*?)\s*$")
+        for line in SITE_CONF.read_text().splitlines():
+            if line.lstrip().startswith("#"):
+                continue
+            m = pattern.match(line)
+            if m:
+                raw = m.group(1).strip().strip('"').strip("'")
+    if raw is None:
+        raw = default
+    if raw is None:
+        return None
+    return os.path.expandvars(os.path.expanduser(raw))
+
+
+#: Root of the Gulf of Guinea data tree (``DATA_ROOT`` in site.conf).
+DATA_ROOT = Path(site_setting("DATA_ROOT", "./data_root"))
 
 #: Where ROMS writes one folder per forecast cycle.
 FORECAST_ROOT = DATA_ROOT / "out" / "forecast"
 
-#: Cache for downloaded observations.  Deliberately OUTSIDE the git repo:
-#: it holds a few GB and must not be committed.
-OBS_ROOT = Path(os.environ.get("GOGVAL_OBS_ROOT", "/projects/f_omg_1/bhorwitz/validation_data"))
+#: Suffix the pipeline appends to each cycle's output folder, so that two
+#: people running the same start date do not overwrite each other.
+OUTPUT_SUFFIX = site_setting("OUTPUT_SUFFIX", "_$USER") or ""
 
-#: Where this notebook writes its figures and tables.
-OUT_ROOT = Path(os.environ.get("GOGVAL_OUT_ROOT", str(Path(__file__).resolve().parents[1] / "results")))
+#: Cache for downloaded observations.  Deliberately OUTSIDE the git repo —
+#: it holds the better part of a gigabyte and must never be committed.
+#: Defaults to a sibling of the repository, so a fresh clone needs no
+#: configuration; override with ``GOGVAL_OBS_ROOT``.
+OBS_ROOT = Path(
+    os.environ.get("GOGVAL_OBS_ROOT", str(REPO_ROOT.parent / "validation_data"))
+)
 
-#: The ROMS grid file (static; carries the full-resolution bathymetry and mask).
+#: Where the notebook writes its figures and tables.
+OUT_ROOT = Path(
+    os.environ.get("GOGVAL_OUT_ROOT", str(REPO_ROOT / "validation" / "results"))
+)
+
+#: The ROMS grid file (static; carries the bathymetry and land mask).
 GRID_FILE = Path(
-    os.environ.get("GRID_FILE", str(DATA_ROOT / "data" / "imp_files" / "grd_GulfOfGuinea_4km.nc"))
+    site_setting("GRID_FILE", str(DATA_ROOT / "data" / "imp_files" / "grd_GulfOfGuinea_4km.nc"))
 )
 
 
@@ -84,13 +133,99 @@ class Run:
         return sorted(self.folder.glob(pat))
 
 
-#: The run this notebook validates: the 38-day cycle started 2026-10-29.
-RUN = Run(
-    folder=FORECAST_ROOT / "20261029_bh535",
-    tag="20261029",
-    start=pd.Timestamp("2026-10-29 00:00"),
-    end=pd.Timestamp("2026-12-06 00:00"),
-)
+# --------------------------------------------------------------------------
+# Which run to validate
+# --------------------------------------------------------------------------
+#
+# Resolved rather than written down, so that this file contains no one's
+# account name and a fresh clone validates whatever run it finds.  In
+# precedence order:
+#
+#   1. ``GOGVAL_RUN``      an absolute path to a cycle folder
+#   2. ``GOGVAL_RUN_TAG``  a start date, YYYYMMDD; the folder is
+#                          ``<FORECAST_ROOT>/<tag><OUTPUT_SUFFIX>``
+#   3. otherwise           the most recent cycle folder belonging to you
+
+#: A cycle folder is a start date, optionally followed by an owner suffix.
+_CYCLE_RE = re.compile(r"^(\d{8})(.*)$")
+
+
+def list_runs(forecast_root: Path | None = None, mine_only: bool = True) -> list[Path]:
+    """Every cycle folder under ``forecast_root``, newest start date first.
+
+    ``mine_only`` keeps those whose suffix matches this account's
+    ``OUTPUT_SUFFIX``; set it False to see colleagues' runs too.
+    """
+    root = forecast_root or FORECAST_ROOT
+    if not root.is_dir():
+        return []
+    out = []
+    for p in root.iterdir():
+        if not p.is_dir():
+            continue
+        m = _CYCLE_RE.match(p.name)
+        if not m:
+            continue
+        if mine_only and OUTPUT_SUFFIX and m.group(2) != OUTPUT_SUFFIX:
+            continue
+        out.append(p)
+    return sorted(out, key=lambda p: p.name, reverse=True)
+
+
+def find_run(tag: str | None = None, folder: str | Path | None = None) -> Run:
+    """Build a :class:`Run` for one cycle, deriving whatever is not given.
+
+    The window is read from the output itself: the start date is the folder's
+    date stamp, and the length is the number of daily-mean files, since the
+    pipeline writes one ``avg_`` record per day.  The notebook checks this
+    against the files' own time axis and will say so if they disagree.
+    """
+    if folder is None:
+        folder = os.environ.get("GOGVAL_RUN")
+    if folder is not None:
+        folder = Path(folder)
+        tag = tag or (_CYCLE_RE.match(folder.name).group(1)
+                      if _CYCLE_RE.match(folder.name) else folder.name[:8])
+    else:
+        tag = tag or os.environ.get("GOGVAL_RUN_TAG")
+        if tag is None:
+            found = list_runs()
+            if found:
+                folder = found[0]
+                tag = _CYCLE_RE.match(folder.name).group(1)
+            else:
+                # Nothing found. Return a Run that points at where a cycle
+                # would live, so the caller gets a real path in its error
+                # message. Importing this package must never fail just
+                # because the data tree is not mounted — on a laptop, or in
+                # CI, you still want to read the code and the docstrings.
+                tag = UNRESOLVED_TAG
+                folder = FORECAST_ROOT / f"{tag}{OUTPUT_SUFFIX}"
+        else:
+            folder = FORECAST_ROOT / f"{tag}{OUTPUT_SUFFIX}"
+
+    start = _tag_to_date(tag)
+    n_days = len(sorted(Path(folder).glob(f"avg_gog_{tag}*.nc"))) if Path(folder).is_dir() else 0
+    end = start + pd.Timedelta(days=n_days if n_days else 1)
+    return Run(folder=Path(folder), tag=tag, start=start, end=end)
+
+
+#: Tag used when no cycle folder could be found.
+UNRESOLVED_TAG = "00000000"
+
+
+def _tag_to_date(tag: str) -> pd.Timestamp:
+    """``YYYYMMDD`` as a timestamp; the epoch if the tag is not a real date."""
+    try:
+        return pd.Timestamp(f"{tag[:4]}-{tag[4:6]}-{tag[6:8]}")
+    except Exception:
+        return pd.Timestamp("1970-01-01")
+
+
+#: The run being validated.  Resolved at import; override by setting
+#: ``GOGVAL_RUN`` or ``GOGVAL_RUN_TAG``, or by calling
+#: :func:`find_run` and assigning to ``config.RUN`` in the notebook.
+RUN = find_run()
 
 
 # --------------------------------------------------------------------------
