@@ -59,6 +59,14 @@ def site_setting(key: str, default: str | None = None) -> str | None:
     return os.path.expandvars(os.path.expanduser(raw))
 
 
+if not SITE_CONF.is_file() and "DATA_ROOT" not in os.environ:
+    import warnings as _w
+    _w.warn(
+        f"no site.conf at {SITE_CONF} and DATA_ROOT is not set, so no run "
+        "can be found. Run from inside the repository, or set DATA_ROOT.",
+        RuntimeWarning, stacklevel=2,
+    )
+
 #: Root of the Gulf of Guinea data tree (``DATA_ROOT`` in site.conf).
 DATA_ROOT = Path(site_setting("DATA_ROOT", "./data_root"))
 
@@ -271,6 +279,12 @@ class Product:
     resolution: str
     citation: str
     note: str = ""
+    #: Length of the time window the product's value represents, in days.
+    #: 1 for a daily field; 8 for the SMAP running means; ~30 for a monthly
+    #: analysis.  The model is averaged over the same window before the
+    #: comparison, so a daily model mean is never scored against an 8-day
+    #: observation.
+    time_window_days: int = 1
 
 
 PRODUCTS: dict[str, Product] = {
@@ -340,6 +354,7 @@ PRODUCTS: dict[str, Product] = {
         vars=("sss_smap", "sss_smap_unc", "nobs"),
         error_var="sss_smap_unc",
         resolution="daily maps of an 8-day running mean / 0.25 deg (~70 km footprint)",
+        time_window_days=8,
         citation="Remote Sensing Systems SMAP L3 SSS V6, NASA PO.DAAC",
         note=(
             "L-band radiometer SSS.  The 8-day running mean is a strong temporal "
@@ -355,6 +370,7 @@ PRODUCTS: dict[str, Product] = {
         vars=("smap_sss", "smap_sss_uncertainty", "land_fraction"),
         error_var="smap_sss_uncertainty",
         resolution="daily maps of an 8-day running mean / 0.25 deg (~60 km footprint)",
+        time_window_days=8,
         citation="JPL Combined Active-Passive SMAP L3 SSS V5.0, NASA PO.DAAC",
         note=(
             "Independent retrieval of the same SMAP radiometer brightness "
@@ -426,6 +442,7 @@ PRODUCTS: dict[str, Product] = {
         vars=("TEMP", "PSAL"),
         error_var=None,
         resolution="monthly / 0.25 deg / standard depth levels",
+        time_window_days=30,
         citation="Copernicus Marine INSITU_GLO_PHY_TS_OA_NRT_013_002",
         note=(
             "Monthly objective analysis of in situ T and S profiles.  This is the "

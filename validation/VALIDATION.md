@@ -27,7 +27,8 @@ a run. This document assumes you already have one.
 9. [What you get](#9-what-you-get)
 10. [When something goes wrong](#10-when-something-goes-wrong)
 11. [What the numbers mean](#11-what-the-numbers-mean)
-12. [Reference: every file in this folder](#12-reference-every-file-in-this-folder)
+12. [Every decision, and what it costs](#12-every-decision-and-what-it-costs)
+13. [Reference: every file in this folder](#13-reference-every-file-in-this-folder)
 
 ---
 
@@ -711,7 +712,259 @@ Always read the tidal result next to the record-length floor in
 
 ---
 
-## 12. Reference: every file in this folder
+## 12. Every decision, and what it costs
+
+A validation is a pile of judgement calls, and a number is only as good as
+the ones behind it. Each decision below is stated with what was chosen, what
+the alternative was, and what the choice costs you. If you disagree with
+one, the place to change it is named.
+
+### 12.1 Matching the observation's footprint in space
+
+**Decided:** whichever field is finer is **area-averaged onto the coarser
+one**, by first-order conservative remapping, and the scores are computed on
+that coarser grid. Nothing is ever interpolated onto a grid finer than its
+own.
+
+**Alternative:** interpolate the observation onto the 4 km model grid
+(bilinear). This is what the validation did originally.
+
+**Why it was changed:** the two operations answer different questions.
+Interpolating a 0.125° analysis onto a 4 km grid evaluates it at points it
+never resolved, and every difference then contains the model's
+sub-footprint variance — real ocean structure the observation could not
+have seen — charged to the model as error. Averaging the model down
+compares like with like: the observation reports a spatial mean over its
+cell, and after averaging so does the model.
+
+**What it costs:** the skill maps are coarser, so a narrow coastal feature
+that the model resolves is no longer visible as a separate cell. RMSE drops
+relative to the old convention, and that drop is not the model improving —
+it is the removal of an error term that was never the model's fault. **Do
+not compare numbers from this version against numbers produced before the
+change.**
+
+**Direction per product** (decided from the grids, not hard-coded):
+
+| Product | Grid | Direction |
+|---|---|---|
+| MUR | 0.01° (~1 km) | **MUR averaged onto the model grid** — it is finer than the model |
+| OSTIA | 0.05° | model averaged onto OSTIA |
+| REMSS | 0.09° | model averaged onto REMSS |
+| MULTIOBS, DUACS L4 | 0.125° | model averaged onto the product |
+| SMAP RSS, SMAP JPL | 0.25° | model averaged onto the product |
+
+Each row of `skill_master_table.csv` carries a `grid` column recording which
+way it went. Changed in `gogval/regrid.py` (`plan`).
+
+### 12.2 Matching the observation's footprint in time
+
+**Decided:** the model is averaged over **the same time window the product
+represents**, centred on the same date, before any pairing. Daily products
+are compared against daily model means; the SMAP products, which are daily
+maps of an **8-day running mean**, are compared against a centred 8-day
+mean of the model.
+
+**Alternative:** compare every product against the model's daily mean.
+
+**Why:** an 8-day running mean has had a week of variability removed from
+it. Scoring it against a single model day charges the model for variability
+the product cannot contain, in exactly the way the spatial mismatch did.
+It depresses correlation and inflates RMSE, and the effect is largest where
+the ocean changes fastest — the river plumes, which are the whole point of
+looking at salinity here.
+
+**What it costs:** the 8-day model mean is smoother than the model really
+is, so the SMAP comparison cannot say anything about sub-weekly error. The
+window is also even, so "centred" is ambiguous by half a day; at 8 days
+that is immaterial, but it is not exactly the product's own centring.
+
+The window per product is `time_window_days` in `gogval/config.py`; the
+table records it.
+
+**Not corrected for:** DUACS L4 is delivered daily, and is treated as
+daily, but its optimal interpolation draws on altimeter passes spread over
+roughly ten days. Its effective *temporal* resolution is therefore coarser
+than one day and the comparison does not account for that.
+
+### 12.3 Coastal cells: how much land is too much
+
+**Decided:** a target cell is kept if **at least half** of it is covered by
+valid source data, and set to missing otherwise
+(`regrid.NA_THRESHOLD = 0.5`).
+
+**Why:** a 0.125° observation cell on this coastline often straddles the
+shore. Requiring it to be entirely ocean throws away the shelf, which is
+where the largest errors are. Accepting any sliver of ocean produces cells
+averaged from two or three model points, which are noise.
+
+**What it costs:** coastal cells are averaged from a partial sample, so the
+shelf scores rest on fewer effective degrees of freedom than the cell count
+suggests.
+
+### 12.4 Which model stream feeds which comparison
+
+**Decided:**
+
+| Observation | Model stream | Why |
+|---|---|---|
+| Daily gridded analyses | `avg_`, daily means | A daily analysis against an instantaneous snapshot would charge the model's own sub-daily variability, including the tide, to model error |
+| Profiles | `his_`, daily snapshots | The observation is itself an instantaneous cast |
+| Tides | `qck_`, 3-hourly | The only stream fast enough to resolve a semidiurnal signal |
+
+**Not corrected for:** the surface model value is the top s-level, roughly
+half a layer below the surface, while the satellite products are
+*foundation* SST — the temperature below the diurnal thermocline. These are
+close but not identical, and no diurnal correction is applied.
+
+### 12.5 Sea level: anomalies only
+
+**Decided:** model `zeta` and altimeter `sla` are each reduced to anomalies
+about their **own mean over the run window** before anything is computed.
+
+**Why:** they are not the same quantity. `sla` is an anomaly about a
+1993–2012 mean sea surface referenced to a geoid the model knows nothing
+about; `zeta` is height above the model's own resting surface and carries a
+volume offset set by the initial condition. Only the variability is
+comparable.
+
+**What it costs:** the sea-level **bias is identically zero by
+construction** and carries no information — which is why the sea-level
+figure shows the variability ratio in its place. Any statement about mean
+sea level in this validation would be meaningless.
+
+### 12.6 What is deliberately *not* used as a reference
+
+**Decided:** the model is never scored against the Copernicus global
+analysis that supplies its own initial, boundary and nudging fields.
+
+**Why:** that comparison measures how faithfully the downscaling
+reproduced its own input. It would return a high correlation and mean
+nothing about forecast skill.
+
+**What it costs:** the independent references are sparser and noisier than
+the global analysis would be. This is the right trade and it is worth
+knowing it was made.
+
+### 12.7 Regional averaging
+
+**Decided:** every score is reported for eight **overlapping** regions as
+well as the whole domain, and regional means are **area-weighted** by cell
+area.
+
+**Why overlapping:** each region is a question about a process — the
+equatorial band crosses the open ocean, the Niger plume sits inside the
+shelf. They are not a partition and do not sum to the domain.
+
+**Why area-weighted:** cells are not equal in area, on the curvilinear
+model grid or on a regular lat/lon grid where area falls with latitude.
+Unweighted means would over-count small cells.
+
+**What it costs:** a cell can appear in several rows, so the rows are not
+independent and must not be pooled.
+
+Boundaries are in `gogval/regions.py`, each with its rationale. They are
+drawn from the literature on this basin, not fitted to the error field —
+choosing region boundaries after seeing where the model fails would
+manufacture a result.
+
+### 12.8 Missing data and sample size
+
+**Decided:** pairs are dropped **pairwise** — if either the model or the
+observation is missing at a point and time, that pair is dropped from every
+statistic, so bias, RMSE and correlation all use exactly the same sample.
+Scores from fewer than `metrics.MIN_COUNT` (10) pairs are returned as NaN.
+
+**What it costs:** `n` varies between cells and between regions, so two
+scores in the same table may rest on different samples. Every table carries
+its own `n`; read it.
+
+### 12.9 Quality control on the in-situ profiles
+
+**Decided:** only IOC quality flags **1 (good) and 2 (probably good)** are
+accepted, per value, for temperature, salinity and depth independently.
+
+**Why:** a float with a drifting conductivity cell reports salinities wrong
+by several tenths. Without the filter that error is charged to the model.
+
+**What it costs:** flags 3 and 4 are discarded rather than inspected, so a
+real event wrongly flagged by the automatic QC is lost with them.
+
+Matchups additionally require the cast to be within **6 km** and **12
+hours** of the model column and time. Both are judgement calls: 6 km is
+about one model cell, and 12 hours is half a `his_` interval.
+
+### 12.10 Two substitutions forced by availability
+
+**Decided and unavoidable:**
+
+- **EN.4.2.2 → Copernicus in-situ near-real-time.** EN4 is the usual
+  reference for T/S profiles and analyses, and is what the validation plan
+  named. It is released several months in arrears and has **no 2026
+  files**. The Copernicus in-situ products carry the same underlying Argo,
+  CTD and XBT measurements, delivered sooner rather than reprocessed, so
+  they are less thoroughly bias-corrected than EN4 would be.
+- **REMSS MW_IR OI v5.0 → v5.1.** v5.0 is retired and has no granules in
+  2026.
+
+### 12.11 Tides
+
+**Decided:** model harmonic constants from the run window are compared
+against each gauge's constants fitted to its **full historical record**,
+not to the run window.
+
+**Why:** of the six usable gauges only Ascension reports into a late-2026
+window, and only for about 72 hours — far short of the 14.8 days needed to
+separate M2 from S2. Tidal constants are stationary over decades, so a
+cross-epoch comparison is valid and is standard practice.
+
+**What it costs:** it is not a simultaneous comparison. Model constants
+come from 2026; gauge constants come from records ending between 2009 and
+2026.
+
+**Decided:** K2 and P1 are **inferred** from S2 and K1 using the
+equilibrium amplitude ratios, not fitted.
+
+**Why:** they need 183 days to separate. Left free, their energy leaks into
+S2 and K1 with a phase set by the analysis window — a systematic error
+across the whole grid that looks exactly like a model bias. The control in
+section 7 measures the benefit directly: the RMS error of a run-length fit
+falls from 0.033 m to 0.011 m for S2 and from 0.019 m to 0.005 m for K1.
+
+**What it costs:** the reported K2 and P1 carry **no information from your
+run**. Any constituent whose `difference_over_floor` is near 1 in
+`tides/summary_by_constituent.csv` should not be interpreted at all.
+
+**Decided:** latitudes are nudged off the equator by 10⁻³ degrees
+(`tides.LAT_EPS`) because `utide`'s nodal corrections contain a 1/sin(φ)
+term and fail outright at exactly zero. The displacement is about 100 m,
+far below any scale the corrections resolve.
+
+### 12.12 Figures
+
+**Decided:** contours on the skill maps are computed on a **9-cell
+boxcar-smoothed copy** of the field; the colour shading is always the raw
+field.
+
+**Why:** contouring a noisy field directly produces fragmented lines that
+carry no information.
+
+**What it costs:** a contour is a guide to structure, not an exact iso-line
+of every cell. Raise `contour_smooth` if lines still fragment, or pass
+`contours=False`.
+
+**Decided:** `apply_style()` defaults to presentation sizing (15 pt base,
+300 dpi). `apply_style("paper")` restores print sizing (8 pt).
+
+### 12.13 What is not assessed at all
+
+Named here so absence is not mistaken for a passing grade: currents (no
+drifter or ADCP comparison), mixed-layer depth, the diurnal cycle, air-sea
+flux terms, and any dynamical diagnosis of *why* an error occurs.
+
+---
+
+## 13. Reference: every file in this folder
 
 | File | You run it | What it does |
 |---|---|---|
