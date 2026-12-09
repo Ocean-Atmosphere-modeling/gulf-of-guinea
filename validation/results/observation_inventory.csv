@@ -1,0 +1,12 @@
+key,variable,source,present,size_MB,detail,resolution
+duacs_l3,ssh,cmems,True,13.2,7 track files,1 Hz along-track (~7 km) / 10-27 day repeat
+duacs_l4,ssh,cmems,True,31.1,"2026-10-27 to 2026-12-08, n=43",daily / 0.125 deg
+uhslc,ssh,uhslc,True,0.8,6 stations,hourly / point
+multiobs_sss,sss,cmems,True,21.4,"2026-10-27 to 2026-12-02, n=37",daily / 0.125 deg
+smap_jpl,sss,podaac,True,1.0,"2026-10-23 to 2026-11-26, n=35",daily maps of an 8-day running mean / 0.25 deg (~60 km footprint)
+smap_rss,sss,podaac,True,1.4,"2026-10-25 to 2026-11-21, n=28",daily maps of an 8-day running mean / 0.25 deg (~70 km footprint)
+mur,sst,podaac,True,197.9,"2026-10-27 to 2026-12-07, n=42",daily / 0.01 deg (~1 km)
+ostia,sst,cmems,True,47.4,"2026-10-27 to 2026-12-07, n=42",daily / 0.05 deg (~5.5 km)
+remss,sst,podaac,True,6.7,"2026-10-27 to 2026-12-06, n=41",daily / 0.09 deg (~9 km)
+insitu_oa,ts,cmems,True,51.5,"2026-09-01 to 2026-11-01, n=3",monthly / 0.25 deg / standard depth levels
+insitu_profiles,ts,cmems,True,18.9,212 platform files,irregular / individual profiles

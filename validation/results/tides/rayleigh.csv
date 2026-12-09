@@ -1,0 +1,7 @@
+pair,synodic_period_days,record_days,resolved
+M2/K1,1.08,38.0,True
+K1/O1,13.66,38.0,True
+M2/S2,14.77,38.0,True
+M2/N2,27.55,38.0,True
+S2/K2,182.62,38.0,False
+K1/P1,182.62,38.0,False
